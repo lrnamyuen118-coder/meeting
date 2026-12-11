@@ -77,6 +77,7 @@ textarea.in{min-height:90px;resize:vertical}
 .tg::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:left .15s}
 .tg.on{background:var(--g)}.tg.on::after{left:21px}
 .thumbs{display:flex;gap:8px;flex-wrap:wrap}
+.aibox{margin-top:8px;font-size:13px;background:#EEEDFE;color:#3C3489;border-radius:8px;padding:8px 10px}.aibox.bad{background:#FCEBEB;color:#A32D2D}
 .thumb{width:70px;height:90px;border-radius:8px;background:#eee center/cover no-repeat;position:relative;border:1px solid var(--bd)}
 .thumb button{position:absolute;top:-8px;right:-8px;width:24px;height:24px;border-radius:50%;background:#333;color:#fff;font-size:14px;line-height:24px}
 .add{width:70px;height:90px;border-radius:8px;border:1.5px dashed #bbb;color:var(--tx2);font-size:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer}
@@ -413,6 +414,8 @@ function formHtml(d, fromBot) {
       `}
       <div class="lb">${isNews ? "แนบรูป/ไฟล์ (ไม่บังคับ)" : "รูปโปสเตอร์ (ไม่บังคับ)"}</div>
       <div class="thumbs" id="thumbs"></div>
+      <div id="aibox" class="aibox" style="${d._ai ? "" : "display:none"}">${esc(d._ai || "")}</div>
+      ${!isEdit && !d.images.length ? `<div style="font-size:12px;color:var(--tx3);margin-top:4px">เพิ่มรูป${isNews ? "ประกาศ" : "โปสเตอร์"} บอตจะอ่านแล้วเติมช่องที่ว่างให้</div>` : ""}
       ${isNews ? `<div id="filebox" style="margin-top:8px"></div>` : ""}
       <input type="file" id="pick" accept="${isNews ? "image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx" : "image/*"}" hidden>
 
@@ -467,18 +470,44 @@ function formHtml(d, fromBot) {
   on("#pick", "change", async e => {
     const f = e.target.files[0]; e.target.value = "";
     if (!f) return;
+    let rp = null;
     const err = document.getElementById("err"), add = document.getElementById("addimg");
     try {
       if (add) add.innerHTML = "กำลังอัปโหลด…";
       const isImg = f.type.startsWith("image/");
       if (!isImg && f.size > 10 * 1024 * 1024) throw new Error("ไฟล์ใหญ่เกิน 10MB");
       const data = isImg ? await compress(f) : await readB64(f);
+      if (isImg) { const box = document.getElementById("aibox"); box.style.display = ""; box.className = "aibox"; box.textContent = "🔎 กำลังอ่านรูป…";
+        rp = api("readImage", { data, type: d.type }); rp.catch(() => {}); }
       const up = (await api("upload", { name: isImg ? f.name.replace(/\.\w+$/, "") + ".jpg" : f.name, mime: isImg ? "image/jpeg" : (f.type || "application/octet-stream"), data })).file;
       if (up.isImage) d.images.push(up.id); else { d.fileUrl = up.url; d.fileName = up.name; }
       err.textContent = "";
     } catch (x) { err.textContent = x.message; }
     drawFiles();
+    if (rp) applyRead(rp);
   });
+
+  // ---- อ่านรูปด้วย AI แล้วเติมเฉพาะช่องที่ยังว่าง (ช่องที่กรอกเองแล้วไม่ทับ) ----
+  let dateTouched = isEdit || fromBot;
+  on("#dd,#mm,#yy", "change", () => { dateTouched = true; });
+  const applyRead = async rp => {
+    const box = document.getElementById("aibox");
+    try {
+      const info = (await rp).info;
+      read();
+      const filled = [];
+      const put = (k, v, label) => { if (v && !String(d[k] || "").trim()) { d[k] = v; filled.push(label); } };
+      put("title", info.title, "เรื่อง");
+      if (isNews) put("detail", info.note, "รายละเอียด");
+      else {
+        if (info.date && !dateTouched) { d.date = info.date; filled.push("วันที่"); }
+        put("start", info.start, "เวลา"); put("end", info.end, "เวลาเลิก"); put("place", info.place, "สถานที่"); put("note", info.note, "หมายเหตุ");
+      }
+      if (!filled.length) { box.className = "aibox"; box.textContent = "อ่านรูปแล้ว ไม่มีข้อมูลใหม่ให้เติม"; return; }
+      d._ai = "✨ เติมจากรูปแล้ว: " + filled.join(", ") + " · ตรวจสอบก่อนบันทึก";
+      formHtml(d, fromBot);
+    } catch (x) { box.className = "aibox bad"; box.textContent = "อ่านรูปไม่ได้: " + x.message; }
+  };
 
   // ---- มอบหมาย ----
   const drawChips = () => {
@@ -580,7 +609,7 @@ async function viewDuty(date, trackOnly) {
 
 function myCardHtml(r) {
   const c = SHC[r.shift] || ["#eee", "#333", ""];
-  return `<div class="mycard" style="background:${c[0]};color:${c[1]}"><b>${c[2]} เวร${esc(r.shift)} · ${esc([r.team, r.position].filter(Boolean).join(" · "))}</b>
+  return `<div class="mycard" style="background:${c[0]};color:${c[1]}"><b>${c[2]} เวร${esc(r.shift)} · ${esc(lbl(r.team, r.position))}</b>
     <div style="white-space:pre-wrap">${esc(r.task)}</div>${r.note ? `<div style="white-space:pre-wrap">📝 ${esc(r.note)}</div>` : ""}
     <div style="font-size:12px;margin-top:2px">${r.ack ? "✅ รับทราบแล้ว " + esc(r.ackAt) : "⏳ ยังไม่รับทราบ"}</div></div>`;
 }
@@ -592,7 +621,7 @@ function boardHtml(day) {
     const rows = by(s), extra = ros(s), c = SHC[s];
     if (!rows.length && !extra.length) return "";
     return `<div class="dsh" style="background:${c[0]};color:${c[1]}">${c[2]} ${s}</div>` +
-      rows.map(r => `<div class="drow"><div><b>${esc(r.short)}</b>${r.me ? ' <small style="display:inline;color:var(--tx3)">(คุณ)</small>' : ""}<small>${esc([r.team, r.position].filter(Boolean).join(" · "))}</small></div>
+      rows.map(r => `<div class="drow"><div><b>${esc(r.short)}</b>${r.me ? ' <small style="display:inline;color:var(--tx3)">(คุณ)</small>' : ""}<small>${esc(lbl(r.team, r.position))}</small></div>
         <span class="${r.ack ? "okc" : "wc"}" style="font-size:13px;white-space:nowrap">${r.ack ? "✅ " + esc(String(r.ackAt).split(" ").pop()) : "⏳ ยังไม่กด"}</span></div>`).join("") +
       extra.map(p => `<div class="drow" style="color:var(--tx3)"><div>${esc(p.short)}<small>ตามตารางเวร · ยังไม่มอบหมาย</small></div></div>`).join("");
   }).join("") || '<div class="empty">ยังไม่มีเวรหรือการมอบหมายงานวันนี้</div>';
@@ -615,10 +644,36 @@ async function viewMine(date) {
   on("#ack", "click", async e => { e.currentTarget.disabled = true; try { await api("dutyAck", { date }); viewMine(date); } catch (x) { alert(x.message); e.currentTarget.disabled = false; } });
 }
 
+// ทีม · ตำแหน่ง (ไม่ซ้ำคำ เช่น ประชุม · ประชุม → ประชุม)
+function lbl(t, p) { t = t || ""; p = p || ""; return t && p && t !== p ? t + " · " + p : (t || p); }
+function isHelp(r) { return r.team === "ว่าง/ไปช่วยจุดอื่น" || r.position === "ว่าง/ไปช่วยจุดอื่น"; }
+// หน้าที่ตั้งต้น: แผ่น DutySettings ของเว็บต้นทาง (ตรงวันที่ > ตรงวันในสัปดาห์ > ทั่วไป) แล้วค่อยใช้ที่เคยมอบหมาย
+function dutySug(r, date) {
+  if (!r.team && !r.position) return undefined;
+  const [y, m, d] = date.split("-").map(Number), dow = new Date(y, m - 1, d).getDay();
+  let best = null, bestScore = -1;
+  (DUTY.settings || []).forEach((x, i) => {
+    if (!x.duties || x.position !== (r.position || "") ) return;
+    if (x.team && x.team !== r.team) return;
+    if (x.shift && x.shift !== r.shift) return;
+    if (x.date && x.date !== date) return;
+    if (x.weekdays && x.weekdays.length && !x.weekdays.includes(dow)) return;
+    const sc = (x.date ? 400 : x.weekdays && x.weekdays.length ? 200 : 0) + (x.team ? 20 : 0) + (x.shift ? 10 : 0) + i / 1000;
+    if (sc > bestScore) { bestScore = sc; best = x.duties; }
+  });
+  if (best) return best;
+  if (!r.position) return undefined;
+  return DUTY.suggest[(r.team || "") + "|" + r.position] || DUTY.suggest["|" + r.position];
+}
+
 // ---------- หัวหน้า: มอบหมายงานทั้งวัน ----------
 function dutyEditor(date, day) {
   let rows = day.rows.map(r => ({ id: r.id, shift: r.shift, staffId: r.staffId, team: r.team, position: r.position, task: r.task, note: r.note }));
-  const opt = (list, v) => list.map(x => `<option ${x === v ? "selected" : ""}>${esc(x)}</option>`).join("");
+  const opt = (list, v) => (v && !list.includes(v) ? [v].concat(list) : list).map(x => `<option ${x === v ? "selected" : ""}>${esc(x)}</option>`).join("") +
+    `<option value="__c">✏️ พิมพ์เอง…</option>`;
+  const pick = (r, f, list, ph) => r["_c" + f]
+    ? `<input class="in" data-f="${f}" placeholder="${ph}" value="${esc(r[f] || "")}" style="flex:1">`
+    : `<select class="in" data-f="${f}"><option value="">${ph}</option>${opt(list, r[f])}</select>`;
   const draw = () => {
     render(`<div class="hd pu"><div class="hrow"><button class="ic" id="back" aria-label="กลับ">‹</button><h1>มอบหมายงาน ${esc(thShortD(date))}</h1><span style="width:34px"></span></div></div>
       <div class="pad">
@@ -628,9 +683,9 @@ function dutyEditor(date, day) {
           <div style="display:flex;gap:6px"><select class="in" data-f="staffId"><option value="">— เลือกชื่อ —</option>${DUTY.staff.map(p =>
             `<option value="${esc(p.id)}" ${p.id === r.staffId ? "selected" : ""}>${esc(p.short)}${day.roster.some(x => x.staffId === p.id && x.shifts.includes(s)) ? " ✓เวร" : ""}</option>`).join("")}</select>
             <button class="ic" data-del="${i}" style="color:var(--rd);font-size:20px" aria-label="ลบแถว">×</button></div>
-          <div class="g2"><select class="in" data-f="team"><option value="">ทีม</option>${opt(DUTY.teams, r.team)}</select>
-            <select class="in" data-f="position"><option value="">ตำแหน่ง</option>${opt(DUTY.positions, r.position)}</select></div>
-          <textarea class="in" data-f="task" placeholder="หน้าที่รับผิดชอบ (เลือกตำแหน่งแล้วเติมให้เอง)" style="margin-top:6px;min-height:80px">${esc(r.task)}</textarea>
+          <div class="g2">${pick(r, "team", DUTY.teams, "ทีม")}
+            ${pick(r, "position", DUTY.positions, "ตำแหน่ง")}</div>
+          <textarea class="in" data-f="task" placeholder="${isHelp(r) ? "ไปช่วยที่ไหน เช่น ช่วย ER ช่วงเช้า" : r.team === "ประชุม" || r.position === "ประชุม" ? "ประชุมเรื่องอะไร เวลา/ที่ไหน" : "หน้าที่รับผิดชอบ (เลือกตำแหน่งแล้วเติมให้เอง)"}" style="margin-top:6px;min-height:80px">${esc(r.task)}</textarea>
           <input class="in" data-f="note" placeholder="หมายเหตุ (ไม่บังคับ)" value="${esc(r.note || "")}" style="margin-top:6px"></div>`).join("") +
         `<button class="btn s" data-add="${s}" style="margin-top:2px;padding:8px">+ เพิ่มคนเวร${s}</button>`).join("")}
       <div class="err" id="err"></div>
@@ -642,10 +697,14 @@ function dutyEditor(date, day) {
     on("[data-del]", "click", e => { rows.splice(+e.currentTarget.dataset.del, 1); draw(); });
     on(".ed [data-f]", "change", e => {
       const box = e.currentTarget.closest(".ed"), r = rows[+box.dataset.i], f = e.currentTarget.dataset.f;
-      r[f] = e.currentTarget.value;
-      if ((f === "team" || f === "position") && r.position) {
-        const sug = DUTY.suggest[(r.team || "") + "|" + r.position] || DUTY.suggest["|" + r.position];
-        if (sug && (!r.task || r.task === r._sug)) { r.task = sug; r._sug = sug; box.querySelector('[data-f="task"]').value = sug; }
+      if (e.currentTarget.value === "__c") { r["_c" + f] = true; r[f] = ""; draw(); const el = document.querySelector(`.ed[data-i="${box.dataset.i}"] [data-f="${f}"]`); if (el) el.focus(); return; }
+      r[f] = e.currentTarget.value.trim();
+      if (f === "team" || f === "position") {
+        const extra = ["ประชุม", "ว่าง/ไปช่วยจุดอื่น"];
+        if (f === "team" && extra.includes(r.team) && !r.position && !r._cposition) r.position = r.team;
+        if (f === "team" && extra.includes(r.team) || f === "position" && extra.includes(r.position)) { draw(); }
+        const sug = isHelp(r) ? "" : dutySug(r, date);
+        if ((!r.task || r.task === r._sug) && sug !== undefined) { r.task = sug; r._sug = sug; const t = document.querySelector(`.ed[data-i="${box.dataset.i}"] [data-f="task"]`); if (t) t.value = sug; }
       }
     });
     on(".ed [data-f=task], .ed [data-f=note]", "input", e => { rows[+e.currentTarget.closest(".ed").dataset.i][e.currentTarget.dataset.f] = e.currentTarget.value; });
@@ -720,12 +779,14 @@ function demoApi(action, data) {
         detail: "ตั้งแต่ 1 พ.ย. 69 ส่งเวรที่เคาน์เตอร์พยาบาลแทนข้างเตียง", fileUrl: "https://drive.google.com/file/d/x/view", fileName: "แนวทางส่งเวร.pdf" } });
       return ok({ justAcked: action === "ack", item: it });
     case "pending": return ok({ pending: { kind: "meeting", title: "ประกวดสรุปผลงานประจำปี NSO 2569", date: D(Math.min(t.getDate() + 4, 28)), start: "13:00", end: "16:00", place: "ห้องประชุมนารายณ์", note: "นำเสนอไม่เกิน 15 นาที", images: [] } });
-    case "upload": return Promise.reject(new Error("โหมดตัวอย่าง อัปโหลดไม่ได้"));
+    case "upload": return Promise.resolve({ ok: true, file: { id: "demo", isImage: true, name: "x.jpg" } });
+    case "readImage": return new Promise(r => setTimeout(() => r({ ok: true, info: { title: "ประชุมคณะกรรมการ PCT สูติกรรม", date: ymdOf(new Date(Date.now() + 5 * 864e5)), start: "13:30", end: "16:00", place: "ห้องประชุมนารายณ์", note: "นำแฟ้มตัวชี้วัดมาด้วย" } }), 600));
     case "save": return ok({ id: "x", warn: "" });
     case "delete": return ok({});
     case "dutyInit": case "dutyLink": return ok({ me: { id: "N5", name: "นางจริยา หาระการณ์", isAdmin: true },
       staff: [["N1", "นางสาวกมลทิพย์ ธรรมวงษ์ศา", "กมลทิพย์"], ["N4", "นางสาวจิระนันท์ ยางเดี่ยว", "จิระนันท์"], ["N3", "นางสาวสุพรรณี พะวัง", "สุพรรณี"], ["N5", "นางจริยา หาระการณ์", "จริยา Nurse"], ["N6", "นางสาวนฤมล พิเดช", "นฤมล"], ["H2", "นางสาววิภาพร ระทะมาตรย์", "วิภาพร"], ["H3", "นางสาวจริยา หงษ์ทอง", "จริยา Aide"], ["H4", "นางสาวอรทัย พวงพันธ์", "อรทัย"]].map(([id, name, short]) => ({ id, name, short, position: id[0] === "N" ? "พยาบาลวิชาชีพ" : "ผู้ช่วยเหลือคนไข้" })),
-      teams: ["LR", "PP", "ANC", "OR", "All zone"], positions: ["Head nurse", "Leader A", "Leader B", "NA", "ANC"], shifts: ["เช้า", "บ่าย", "ดึก"],
+      teams: ["LR", "PP", "ANC", "OR", "All zone", "ประชุม", "ว่าง/ไปช่วยจุดอื่น"], positions: ["Head nurse", "Leader A", "Leader B", "NA", "ประชุม", "ว่าง/ไปช่วยจุดอื่น"],
+      settings: [{ shift: "เช้า", team: "ANC", position: "NA", duties: "-กิจกรรม 5ส.\n-เตรียมเครื่อง U/S", date: "", weekdays: [] }, { shift: "เช้า", team: "ANC", position: "NA", duties: "-กิจกรรม 5ส.\n-check Glucose (วันพุธ)", date: "", weekdays: [3] }, { shift: "เช้า", team: "ประชุม", position: "ประชุม", duties: "ประชุม", date: "", weekdays: [1] }], shifts: ["เช้า", "บ่าย", "ดึก"],
       suggest: { "LR|Leader A": "1. Quick Round\n2. ร่วมรับ-ส่งเวร\n3. ดูแลมารดารอคลอด และทำคลอด\n4. บันทึกทางการพยาบาลของ LR", "|NA": "กิจกรรม 5ส.ก่อน-หลังปฏิบัติงาน\nช่วยดูแลมารดาและทารก", "ANC|ANC": "ตรวจเช็คความพร้อมใช้เครื่องมือ ANC", "ANC|NA": "ตรวจเช็ค Stock กลูโคส" }, taken: ["N1"] });
     case "dutyDay": case "dutyAck": return ok({ n: 1, day: { date: data.date, dateText: thLong(data.date), holiday: "", working: true, done: action === "dutyAck" ? 4 : 3, total: 6,
       roster: [{ staffId: "N3", short: "สุพรรณี", shifts: ["บ่าย"] }],
